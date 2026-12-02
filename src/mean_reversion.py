@@ -1,7 +1,8 @@
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-from itertools import product # step 2
+from itertools import product
+
 def backtest(
         df,
         buy_threshold=0.03,
@@ -73,12 +74,18 @@ def calculate_metrics(wealth):
         if volatility > 0 else np.nan
     )
 
-    return total_return, cagr, mdd, sharpe
+    # Step 3: Calmar ratio
+    calmar = (
+        cagr / abs(mdd)
+        if mdd < 0 else np.nan
+    )
 
-def optimize_strategy(df): # 2
+    return total_return, cagr, mdd, sharpe, calmar
 
-    buy_thresholds = np.arange(1, 11) / 100
-    sell_thresholds = np.arange(1, 11) / 100
+def optimize_strategy(df):
+
+    buy_thresholds = np.arange(1, 21) / 100
+    sell_thresholds = np.arange(1, 31) / 100
 
     buy_fractions = np.arange(1, 11) / 10
     sell_fractions = np.arange(1, 11) / 10
@@ -92,6 +99,10 @@ def optimize_strategy(df): # 2
         sell_fractions
     )
 
+    n_combinations = (
+        len(buy_thresholds) * len(sell_thresholds) * len(buy_fractions) * len(sell_fractions)
+    )
+
     for i, (a, b , fb, fs) in enumerate(combinations):
 
         result = backtest(
@@ -102,7 +113,7 @@ def optimize_strategy(df): # 2
             sell_fraction=fs
         )
 
-        total_return, cagr, mdd, sharpe = \
+        total_return, cagr, mdd, sharpe, calmar = \
             calculate_metrics(result['wealth'])
 
         records.append({
@@ -113,11 +124,12 @@ def optimize_strategy(df): # 2
             'total_return': total_return,
             'cagr': cagr,
             'mdd': mdd,
-            'sharpe': sharpe
+            'sharpe': sharpe,
+            'calmar': calmar
         })
 
         if (i + 1) % 1000 == 0:
-            print(f'Progress: {i+1}/10000')
+            print(f'Progress: {i+1}/{n_combinations}')
 
     result = pd.DataFrame(records)
 
@@ -125,6 +137,29 @@ def optimize_strategy(df): # 2
         'cagr',
         ascending=False
     ).reset_index(drop=True)
+
+def print_metrics(name, wealth):
+
+    total, cagr, mdd, sharpe, calmar = \
+        calculate_metrics(wealth)
+
+    print(f'\n === {name} ===')
+    print(f'Total return: {total:.2%}')
+    print(f'CAGR: {cagr:.2%}')
+    print(f'MDD: {mdd:.2%}')
+    print(f'Sharpe ratio: {sharpe:.3f}')
+    print(f'Calmar ratio: {calmar:.3f}')
+
+def select_best(optimization, objective):
+
+    valid = optimization.dropna(subset=[objective])
+
+    if valid.empty:
+        raise ValueError(f'No results for {objective}')
+
+    best = valid.loc[valid[objective].idxmax()]
+
+    return best
 
 def main():
 
@@ -140,7 +175,7 @@ def main():
 
     df = df.dropna()
 
-    # 2 Train - test split
+    # Train-test split
     split = int(len(df) * 0.7)
 
     train = df.iloc[:split]
@@ -155,95 +190,103 @@ def main():
     # Grid search
     optimization = optimize_strategy(train)
 
-    print('\n=== Top 10 Strategies ===')
-    print(optimization.head(10).to_string(index=False))
-
     optimization.to_csv(
         'optimization_results.csv', index=False
     )
 
-    best = optimization.iloc[0]
+    # Objective functions
+    objectives = ['cagr', 'sharpe', 'calmar']
 
-    print('\n=== OPtimal Parameters ===')
-    print(f'Buy threshold: {best['buy_threshold']:.2%}')
-    print(f'Sell threshold: {best['sell_threshold']:.2%}')
-    print(f'Buy fraction: {best['buy_fraction']:.2%}')
-    print(f'Sell fraction: {best['sell_fraction']:.2%}')
+    test_results = {}
 
-    # Out-of-sample backtest
-    test_result = backtest(
-        test,
-        buy_threshold=best['buy_threshold'],
-        sell_threshold=best['sell_threshold'],
-        buy_fraction=best['buy_fraction'],
-        sell_fraction=best['sell_fraction']
-    )
+    for objective in objectives:
+        best = select_best(optimization,
+                           objective)
+        print(f'\n=== OPtimal Parameters: {objective.upper()} ===')
+        
+        print(f'Buy threshold: {best['buy_threshold']:.2%}')
+        print(f'Sell threshold: {best['sell_threshold']:.2%}')
+        print(f'Buy fraction: {best['buy_fraction']:.2%}')
+        print(f'Sell fraction: {best['sell_fraction']:.2%}')
 
-    metrics = calculate_metrics(test_result['wealth'])
+        # Training performance
+        train_result = backtest(
+            train,
+            buy_threshold=best['buy_threshold'],
+            sell_threshold=best['sell_threshold'],
+            buy_fraction=best['buy_fraction'],
+            sell_fraction=best['sell_fraction']
+        )
 
-    print('\n=== Optimized Strategy: Test ===')
-    print(f'Total return: {metrics[0]:.2%}')
-    print(f'CAGR: {metrics[1]:.2%}')
-    print(f'MDD: {metrics[2]:.2%}')
-    print(f'Shape ratio: {metrics[3]:.3f}')
+        print_metrics(
+            f'{objective.upper()} Optimization: Train',
+            train_result['wealth']
+        )
 
+        # Test performance
+        test_result = backtest(
+            test,
+            buy_threshold=best['buy_threshold'],
+            sell_threshold=best['sell_threshold'],
+            buy_fraction=best['buy_fraction'],
+            sell_fraction=best['sell_fraction']
+        )
 
-    test_benchmarck = (10_000_000 * test['종가'] / test['종가'].iloc[0])
+        test_results[objective] = test_result
 
-    metrics = calculate_metrics(test_benchmarck)
-    
-    print('\n=== Buy and Hold ===')
-    print(f'Total return: {metrics[0]:.2%}')
-    print(f'CAGR: {metrics[1]:.2%}')
-    print(f'MDD: {metrics[2]:.2%}')
-    print(f'Shape ratio: {metrics[3]:.3f}')
-    
-    plt.figure(figsize=(12,5))
-    plt.plot(result['wealth'], label='Mean Reversion')
-    plt.plot(benchmark, label='Buy and Hold')
-    plt.ylabel('Portfolio Value (KRW)')
-    plt.legend()
-    plt.grid()
-    plt.tight_layout()
-    plt.show()
+        print_metrics(
+            f'{objective.upper()} Optimization: Test',
+            test_result['wealth']
+        )
 
-    result = backtest(df)
-
+    # Benchmark
     benchmark = (
-        10_000_000 * df['종가'] / df['종가'].iloc[0]
+            10_000_000 * test['종가'] / test['종가'].iloc[0]
     )
 
-    metrics = calculate_metrics(result['wealth'])
-    benchmark_metrics = calculate_metrics(benchmark)
+    print_metrics('Buy and Hold', benchmark)
 
-    print('=== Mean Reversion Strategy ===')
-    print(f'Total return: {metrics[0]:.2%}')
-    print(f'CAGR: {metrics[1]:.2%}')
-    print(f'MDD: {metrics[2]:.2%}')
-    print(f'Shape ratio: {metrics[3]:.3f}')
+    # Portfolio value
+    plt.figure(figsize=(12, 6))
 
-    print('\n=== Buy and Hold ===')
-    print(f'Total return: {benchmark_metrics[0]:.2%}')
-    print(f'CAGR: {benchmark_metrics[1]:.2%}')
-    print(f'MDD: {benchmark_metrics[2]:.2%}')
-    print(f'Shape ratio: {benchmark_metrics[3]:.3f}')
+    for objective in objectives:
 
-    plt.figure(figsize=(12,5))
-    plt.plot(result['wealth'], label='Mean Reversion')
-    plt.plot(benchmark, label='Buy and Hold')
+        plt.plot(
+            test_results[objective]['wealth'],
+            label=f'{objective.upper()} Optimization'
+        )
+
+    plt.plot(
+        benchmark,
+        label='Buy and Hold',
+        linestyle='--'
+    )
+
+    plt.title('Risk-Adjusted Strategy Comparison')
+    plt.xlabel('Date')
     plt.ylabel('Portfolio Value (KRW)')
     plt.legend()
     plt.grid()
     plt.tight_layout()
     plt.show()
 
-    plt.figure(figsize=(12,4))
-    plt.plot(result['position'] * 100)
+    # Stock allocation
+    plt.figure(figsize=(12, 5))
+
+    for objective in objectives:
+
+        plt.plot(
+            test_results[objective]['position'] * 100,
+            label=f'{objective.upper()} Optimization'
+        )
+
+    plt.title('Stock Allocation Comparison')
+    plt.xlabel('Date')
     plt.ylabel('Stock Allocation (%)')
     plt.ylim(0, 105)
     plt.grid()
     plt.tight_layout()
     plt.show()
-
+    
 if __name__ == '__main__':
     main()
