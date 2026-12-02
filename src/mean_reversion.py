@@ -18,6 +18,13 @@ def backtest(
     wealth_history =[]
     position_history = []
 
+    # Step 4: Trade diagnostics
+    cash_history = []
+    shares_history = []
+    trade_history = []
+    turnover_history = []
+    fee_history = []
+
     prices = df['종가'].values
     deviations = df['deviation'].values
 
@@ -25,33 +32,62 @@ def backtest(
 
         price = prices[i]
 
+        trade = 'HOLD'
+        turnover = 0.0
+        transaction_fee = 0.0
+
         # USe the previous day's signal
         if i > 0:
             signal = deviations[i -1]
 
             # Buy
-            if signal <= -buy_threshold:
+            if signal <= -buy_threshold and cash > 0:
 
                 amount = cash * buy_fraction
 
-                shares += amount / (price * (1 + fee))
+                quantity = amount / (price * (1 + fee))
+
+                turnover = quantity * price
+                transaction_fee = turnover * fee
+
+                shares += quantity
                 cash -= amount
 
+                trade = 'BUY'
+
             # Sell    
-            elif signal >= sell_threshold:
+            elif signal >= sell_threshold and shares > 0:
 
                 quantity = shares * sell_fraction
 
-                cash += quantity * price * (1 - fee)
+                turnover = quantity * price
+                transaction_fee = turnover * fee
+
+                cash += turnover - transaction_fee
                 shares -= quantity
+
+                trade = 'SELL'
+
         wealth = cash + shares * price
 
         wealth_history.append(wealth)
         position_history.append(shares * price / wealth)
+
+        # Record diagnostics
+        cash_history.append(cash)
+        shares_history.append(shares)
+        trade_history.append(trade)
+        turnover_history.append(turnover)
+        fee_history.append(transaction_fee)
     
     return pd.DataFrame({
         'wealth': wealth_history,
-        'position': position_history
+        'position': position_history,
+        'cash': cash_history,
+        'shares': shares_history,
+        'trade': trade_history,
+        'turnover': turnover_history,
+        'fee': fee_history
     }, index=df.index)
 
 def calculate_metrics(wealth):
@@ -82,6 +118,53 @@ def calculate_metrics(wealth):
 
     return total_return, cagr, mdd, sharpe, calmar
 
+def calculate_diagnostics(result):
+    buy_count = (result['trade'] == 'BUY').sum()
+    sell_count = (result['trade'] == 'SELL').sum()
+    total_trades = buy_count + sell_count
+    average_exposure = result['position'].mean()
+    invested_days = (result['position'] > 0).sum()
+    cash_days = (result['position'] == 0).sum()
+    invested_ratio = invested_days / len(result)
+    cash_ratio = cash_days / len(result)
+    total_turnover = result['turnover'].sum()
+    turnover_ratio = (total_turnover / result['wealth'].mean())
+    total_fees = result['fee'].sum()
+
+    return {
+        'buy_count': buy_count,
+        'sell_count': sell_count,
+        'total_trades': total_trades,
+        'average_exposure': average_exposure,
+        'invested_days': invested_days,
+        'cash_days': cash_days,
+        'invested_ratio': invested_ratio,
+        'cash_ratio': cash_ratio,
+        'total_turnover': total_turnover,
+        'turnover_ratio': turnover_ratio,
+        'total_fees': total_fees
+    }
+
+def print_diagnostics(name, result):
+    d = calculate_diagnostics(result)
+    print(f'\n=== {name}: Diganostics ===')
+
+    print(f"Buy count: {d['buy_count']}")
+    print(f"Sell count: {d['sell_count']}")
+    print(f"Total trades: {d['total_trades']}")
+
+    print(f"Average exposure: {d['average_exposure']:.2%}")
+
+    print(f"Invested days: {d['invested_days']}")
+    print(f"Cash days: {d['cash_days']}")
+
+    print(f"Invested ratio: {d['invested_ratio']:.2%}")
+    print(f"Cash ratio: {d['cash_ratio']:.2%}")
+
+    print(f"Total turnover: {d['total_turnover']:,.0f} KRW")
+    print(f"Turnover ratio: {d['turnover_ratio']:.2%}")
+    print(f"Total fees: {d['total_fees']:,.0f} KRW")
+    
 def optimize_strategy(df):
 
     buy_thresholds = np.arange(1, 21) / 100
@@ -188,12 +271,14 @@ def main():
     print(test.index[0], '~', test.index[-1])
 
     # Grid search
+    '''
     optimization = optimize_strategy(train)
 
     optimization.to_csv(
         'optimization_results.csv', index=False
     )
-
+    '''
+    optimization = pd.read_csv('optimization_results.csv')
     # Objective functions
     objectives = ['cagr', 'sharpe', 'calmar']
 
@@ -223,6 +308,11 @@ def main():
             train_result['wealth']
         )
 
+        print_diagnostics(
+            f'{objective.upper()} Optimization: Train',
+            train_result
+        )
+
         # Test performance
         test_result = backtest(
             test,
@@ -237,6 +327,24 @@ def main():
         print_metrics(
             f'{objective.upper()} Optimization: Test',
             test_result['wealth']
+        )
+
+        print_diagnostics(
+            f'{objective.upper()} Optimization: Test',
+            test_result
+        )
+
+        # Extract actual trades
+        trades = test_result[
+            test_result['trade'] != 'HOLD'
+        ]
+
+        print(f'\n=== {objective.upper()} Trade History ===')
+
+        print(trades.to_string())
+
+        trades.to_csv(
+            f'trade_history_{objective},csv'
         )
 
     # Benchmark
